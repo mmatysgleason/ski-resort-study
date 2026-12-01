@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Ski Season, Day by Day (Canvas)</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  .stage { position: relative; }
+  canvas { display: block; width: 100%; touch-action: pan-y; }
+  .status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 22px; margin: 2px 0 8px; }
+  .date { font-size: 1.35rem; font-weight: 700; min-width: 9.5em; font-variant-numeric: tabular-nums; }
+  .count { font-size: 0.9rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .count b { font-size: 1.15rem; color: var(--text-primary); }
+  .count .swatch { margin-right: 5px; vertical-align: -1px; }
+  .scrub { display: flex; align-items: center; gap: 10px; margin: 6px 0 2px; }
+  .scrub input[type=range] { flex: 1; accent-color: var(--text-primary); }
+  #play { min-width: 84px; font-weight: 600; }
+  .size-key { display: inline-flex; align-items: center; gap: 8px; font-size: 0.78rem; color: var(--text-secondary); }
+  .size-key canvas { width: auto; display: inline-block; }
+</style>
+</head>
+<body>
+  <h1>The Ski Season, Day by Day</h1>
+  <p class="subtitle">Each dot is a resort. It fills in on opening day and greys out after closing day. Bigger dots get more snow.
+    Press play, drag the timeline, or hover a dot.</p>
+
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="season-label">Season</span>
+      <div class="segmented" role="group" aria-labelledby="season-label" id="season"></div>
+    </div>
+    <div class="control">
+      <span class="label" id="hemi-label">Hemisphere</span>
+      <div class="segmented" role="group" aria-labelledby="hemi-label" id="hemi"></div>
+    </div>
+    <div class="control">
+      <label for="speed">Speed</label>
+      <select id="speed">
+        <option value="6">Slow</option>
+        <option value="14" selected>Normal</option>
+        <option value="30">Fast</option>
+      </select>
+    </div>
+    <div class="size-key" aria-hidden="true"><canvas id="sizekey" height="34"></canvas></div>
+  </div>
+
+  <div class="status">
+    <span class="date" id="date" aria-live="off"></span>
+    <span class="count"><span class="swatch epic"></span>Epic open <b id="n-epic">0</b> / <span id="t-epic"></span></span>
+    <span class="count"><span class="swatch ikon"></span>Ikon open <b id="n-ikon">0</b> / <span id="t-ikon"></span></span>
+  </div>
+
+  <div class="stage">
+    <canvas id="cv" role="img" aria-label="Animated chart of ski resorts opening and closing through the season, Epic versus Ikon"></canvas>
+  </div>
+
+  <div class="scrub">
+    <button id="play" type="button" aria-pressed="false">▶ Play</button>
+    <input type="range" id="day" min="0" max="100" value="0" aria-label="Day of season">
+  </div>
+
+  <p class="note">Southern Hemisphere resorts (Australia, New Zealand, Chile) ski June–October, so they have their own timeline.
+    Dot area is proportional to average annual snowfall; dashed outlines mean no data for that season or no snowfall figure.
+    Data: RummageLabs, Hugging Face (CC-BY-4.0). Drawn with the HTML Canvas API; no libraries.</p>
+
+  <details class="table-view">
+    <summary>Show peak-day numbers as a table</summary>
+    <table id="table"></table>
+  </details>
+
+  <div class="tooltip" id="tooltip" role="status"></div>
+
+<script type="module">
+import { loadResorts, PASS_COLORS, fmt } from "../assets/data.js";
+
+const DAY = 86400000;
+const SEASONS = [
+  { key: "2122", label: "2021-22", startYear: 2021 },
+  { key: "2223", label: "2022-23", startYear: 2022 },
+  { key: "2324", label: "2023-24", startYear: 2023 },
+];
+const HEMIS = [
+  { key: "N", label: "Northern (Oct–Jun)" },
+  { key: "S", label: "Southern (May–Nov)" },
+];
+const SOUTH = new Set(["Oceania", "South America"]);
+const PASSES = ["Epic", "Ikon"];
+const COLORS = { ...PASS_COLORS, closedFill: "#e9ecef", closedStroke: "#c9ced4", pending: "#aeb5bd",
+  text: "#1b1f24", text2: "#5f6670", grid: "#e3e6ea", axis: "#b9bfc7", surface: "#ffffff" };
+
+const all = await loadResorts();
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const tooltip = document.getElementById("tooltip");
+const slider = document.getElementById("day");
+const playBtn = document.getElementById("play");
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+let state = { season: 2, hemi: "N", day: 0, playing: false, hoverId: null, hoverDay: null };
+let model = null;      // per (season, hemisphere): resorts, window, daily counts
+let layout = null;     // dot positions + chart geometry for current size
+
+// ---------- segmented controls ----------
+function segmented(el, items, getActive, onPick) {
+  el.replaceChildren(...items.map((it, i) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = it.label;
+    b.addEventListener("click", () => onPick(i));
+    return b;
+  }));
+  const sync = () => [...el.children].forEach((b, i) => b.setAttribute("aria-pressed", String(getActive(i))));
+  sync(); return sync;
+}
+const syncSeason = segmented(document.getElementById("season"), SEASONS, i => i === state.season,
+  i => { state.season = i; rebuild(true); syncSeason(); });
+const syncHemi = segmented(document.getElementById("hemi"), HEMIS, i => HEMIS[i].key === state.hemi,
+  i => { state.hemi = HEMIS[i].key; rebuild(true); syncHemi(); });
+
+// ---------- data model ----------
+function buildModel() {
+  const s = SEASONS[state.season];
+  const start = state.hemi === "N" ? Date.UTC(s.startYear, 9, 1) : Date.UTC(s.startYear + 1, 4, 15);
+  const end = state.hemi === "N" ? Date.UTC(s.startYear + 1, 5, 30) : Date.UTC(s.startYear + 1, 10, 1);
+  const nDays = Math.round((end - start) / DAY) + 1;
+  const resorts = all.filter(r => (state.hemi === "S") === SOUTH.has(r.region)).map(r => {
+    const o = r[`open_${s.key}`], c = r[`close_${s.key}`];
+    return { ...r,
+      openIdx: o ? Math.round((o - start) / DAY) : null,
+      closeIdx: c ? Math.round((c - start) / DAY) : null,
+      len: r[`days_${s.key}`] };
+  });
+  const counts = PASSES.map(p => {
+    const arr = new Array(nDays).fill(0);
+    resorts.filter(r => r.pass === p && r.openIdx != null).forEach(r => {
+      for (let d = Math.max(0, r.openIdx); d <= Math.min(nDays - 1, r.closeIdx); d++) arr[d]++;
+    });
+    return arr;
+  });
+  const totals = PASSES.map(p => resorts.filter(r => r.pass === p).length);
+  return { start, nDays, resorts, counts, totals };
+}
+
+function stateOf(r, day) {
+  if (r.openIdx == null) return "nodata";
+  if (day < r.openIdx) return "pending";
+  if (day > r.closeIdx) return "closed";
+  return "open";
+}
+
+// ---------- layout ----------
+const maxSnow = Math.max(...all.map(r => r.snowfall_in ?? 0));
+function radius(r, rMax) {
+  const rMin = Math.max(2.2, rMax * 0.18);
+  if (r.snowfall_in == null) return rMin;
+  return Math.max(rMin, Math.sqrt(r.snowfall_in / maxSnow) * rMax);  // area ∝ snowfall
+}
+
+function packPanel(rows, x0, y0, w, rMax) {
+  // shelf packing, biggest first: left-to-right rows, row height = largest dot in row
+  const gap = Math.max(2, rMax * 0.22);
+  const out = []; let x = x0, y = y0, rowH = 0, row = [];
+  const sorted = [...rows].sort((a, b) => (b.snowfall_in ?? -1) - (a.snowfall_in ?? -1));
+  for (const r of sorted) {
+    const rr = radius(r, rMax), d = rr * 2;
+    if (x + d > x0 + w && row.length) { y += rowH + gap; x = x0; rowH = 0; row = []; }
+    out.push({ r, rr, cx: x + rr, cy: 0, rowY: y }); row.push(out[out.length - 1]);
+    rowH = Math.max(rowH, d); x += d + gap;
+    row.forEach(o => (o.rowH = rowH));
+  }
+  out.forEach(o => (o.cy = o.rowY + o.rowH / 2));
+  const height = out.length ? Math.max(...out.map(o => o.rowY + o.rowH)) - y0 : 0;
+  return { dots: out, height };
+}
+
+function computeLayout() {
+  const W = Math.max(320, cv.parentElement.clientWidth);
+  const narrow = W < 560;
+  const pad = 4, panelGap = narrow ? 14 : 28, headH = 22;
+  const panelW = (W - pad * 2 - panelGap) / 2;
+  const dotsH = narrow ? 200 : (state.hemi === "S" ? 120 : 250);
+  // find the largest rMax whose packing fits both panels in dotsH
+  let rMax = narrow ? 13 : 24, packed;
+  for (; rMax > 4; rMax -= 0.5) {
+    packed = PASSES.map((p, i) => packPanel(model.resorts.filter(r => r.pass === p),
+      pad + i * (panelW + panelGap), headH + 6, panelW, rMax));
+    if (Math.max(...packed.map(pk => pk.height)) <= dotsH) break;
+  }
+  const dotsBottom = headH + 6 + Math.max(...packed.map(pk => pk.height));
+  const chartTop = dotsBottom + 30, chartH = narrow ? 120 : 140;
+  const chart = { x: 34, y: chartTop, w: W - 34 - 46, h: chartH };
+  const H = chartTop + chartH + 26;
+  return { W, H, panelW, panelGap, pad, headH, rMax, narrow,
+    dots: packed.flatMap(pk => pk.dots), chart };
+}
+
+function resize() {
+  layout = computeLayout();
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(layout.W * dpr); cv.height = Math.round(layout.H * dpr);
+  cv.style.height = layout.H + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawSizeKey();
+  draw();
+}
+
+// ---------- drawing ----------
+const dateFmt = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" });
+const monFmt = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short" });
+
+function draw() {
+  const { W, H, dots, chart, panelW, panelGap, pad, headH } = layout;
+  const day = Math.floor(state.day), frac = state.day - day;
+  ctx.clearRect(0, 0, W, H);
+
+  // panel headers
+  ctx.font = "600 13px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.textBaseline = "alphabetic";
+  PASSES.forEach((p, i) => {
+    const x = pad + i * (panelW + panelGap);
+    ctx.fillStyle = COLORS[p]; ctx.fillRect(x, 6, 10, 10);
+    ctx.fillStyle = COLORS.text; ctx.textAlign = "left";
+    ctx.fillText(`${p} resorts`, x + 15, 16);
+  });
+
+  // dots
+  for (const d of dots) {
+    const st = stateOf(d.r, day);
+    const col = COLORS[d.r.pass];
+    ctx.beginPath(); ctx.arc(d.cx, d.cy, d.rr, 0, Math.PI * 2);
+    ctx.setLineDash([]);
+    if (st === "open") {
+      ctx.fillStyle = col; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = COLORS.surface; ctx.stroke();   // 2px-ish surface ring for overlaps
+      const age = day - d.r.openIdx + frac;
+      if (age >= 0 && age < 4 && !reduceMotion) {   // just-opened pulse
+        ctx.beginPath(); ctx.arc(d.cx, d.cy, d.rr + 2 + age * 2.2, 0, Math.PI * 2);
+        ctx.strokeStyle = col; ctx.globalAlpha = 1 - age / 4; ctx.lineWidth = 2; ctx.stroke(); ctx.globalAlpha = 1;
+      }
+    } else if (st === "closed") {
+      ctx.fillStyle = COLORS.closedFill; ctx.fill();
+      ctx.lineWidth = 1; ctx.strokeStyle = COLORS.closedStroke; ctx.stroke();
+    } else if (st === "pending") {
+      ctx.lineWidth = 1.5; ctx.strokeStyle = col; ctx.globalAlpha = 0.55; ctx.stroke(); ctx.globalAlpha = 1;
+    } else {
+      ctx.setLineDash([3, 3]); ctx.lineWidth = 1; ctx.strokeStyle = COLORS.pending; ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (d.r.snowfall_in == null && st !== "nodata") {
+      ctx.setLineDash([2, 2]); ctx.lineWidth = 1; ctx.strokeStyle = COLORS.text2;
+      ctx.beginPath(); ctx.arc(d.cx, d.cy, d.rr + 2, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (state.hoverId === d.r.id) {
+      ctx.beginPath(); ctx.arc(d.cx, d.cy, d.rr + 3, 0, Math.PI * 2);
+      ctx.lineWidth = 2; ctx.strokeStyle = COLORS.text; ctx.stroke();
+    }
+  }
+
+  // ---- "resorts open" line chart ----
+  const { x: cx, y: cy, w: cw, h: ch } = chart;
+  const maxC = Math.max(5, ...model.counts.flat());
+  const yStep = maxC > 40 ? 10 : maxC > 15 ? 5 : 1;
+  const yMax = Math.ceil(maxC / yStep) * yStep;
+  const X = i => cx + (i / (model.nDays - 1)) * cw;
+  const Y = v => cy + ch - (v / yMax) * ch;
+
+  ctx.font = "600 12px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.fillStyle = COLORS.text; ctx.textAlign = "left";
+  ctx.fillText("Resorts open each day", cx - 30, cy - 10);
+  ctx.font = "11px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.fillStyle = COLORS.text2; ctx.textAlign = "right";
+  for (let v = 0; v <= yMax; v += yStep) {
+    ctx.strokeStyle = COLORS.grid; ctx.lineWidth = 1;
+    if (v > 0) { ctx.beginPath(); ctx.moveTo(cx, Math.round(Y(v)) + 0.5); ctx.lineTo(cx + cw, Math.round(Y(v)) + 0.5); ctx.stroke(); }
+    ctx.fillText(String(v), cx - 6, Y(v) + 4);
+  }
+  // month ticks
+  ctx.textAlign = "center";
+  for (let i = 0; i < model.nDays; i++) {
+    const dt = new Date(model.start + i * DAY);
+    if (dt.getUTCDate() === 1) {
+      ctx.strokeStyle = COLORS.axis; ctx.beginPath(); ctx.moveTo(X(i), cy + ch); ctx.lineTo(X(i), cy + ch + 4); ctx.stroke();
+      if (!layout.narrow || dt.getUTCMonth() % 2 === 0) ctx.fillText(monFmt.format(dt), X(i) + (layout.narrow ? 0 : 12), cy + ch + 16);
+    }
+  }
+  ctx.strokeStyle = COLORS.axis; ctx.beginPath(); ctx.moveTo(cx, cy + ch + 0.5); ctx.lineTo(cx + cw, cy + ch + 0.5); ctx.stroke();
+
+  // lines: full season faint, played portion solid
+  PASSES.forEach((p, pi) => {
+    const arr = model.counts[pi];
+    const path = upto => { ctx.beginPath(); for (let i = 0; i <= upto; i++) i ? ctx.lineTo(X(i), Y(arr[i])) : ctx.moveTo(X(i), Y(arr[i])); };
+    ctx.lineJoin = "round"; ctx.lineWidth = 2;
+    ctx.strokeStyle = COLORS[p]; ctx.globalAlpha = 0.18; path(model.nDays - 1); ctx.stroke();
+    ctx.globalAlpha = 1; path(Math.min(day, model.nDays - 1)); ctx.stroke();
+    // end-of-line marker + direct label
+    const v = arr[Math.min(day, model.nDays - 1)];
+    ctx.beginPath(); ctx.arc(X(day), Y(v), 4, 0, Math.PI * 2); ctx.fillStyle = COLORS[p]; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = COLORS.surface; ctx.stroke();
+  });
+  // labels at right edge, nudged apart if they collide
+  const vals = PASSES.map((p, pi) => ({ p, v: model.counts[pi][Math.min(day, model.nDays - 1)] }));
+  let ys = vals.map(o => Y(o.v) + 4);
+  if (Math.abs(ys[0] - ys[1]) < 13) { const m = (ys[0] + ys[1]) / 2; const up = vals[0].v >= vals[1].v ? 0 : 1; ys[up] = m - 7; ys[1 - up] = m + 7; }
+  ctx.font = "600 11px system-ui, -apple-system, Segoe UI, Roboto, sans-serif"; ctx.textAlign = "left";
+  vals.forEach((o, i) => { ctx.fillStyle = COLORS.text; ctx.fillText(`${o.p} ${o.v}`, cx + cw + 6, ys[i]); });
+
+  // playhead
+  ctx.strokeStyle = COLORS.text; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.moveTo(Math.round(X(day)) + 0.5, cy - 2); ctx.lineTo(Math.round(X(day)) + 0.5, cy + ch); ctx.stroke(); ctx.setLineDash([]);
+  if (state.hoverDay != null) {
+    ctx.strokeStyle = COLORS.text2; ctx.beginPath(); ctx.moveTo(Math.round(X(state.hoverDay)) + 0.5, cy); ctx.lineTo(Math.round(X(state.hoverDay)) + 0.5, cy + ch); ctx.stroke();
+  }
+
+  // HTML status
+  const dt = new Date(model.start + day * DAY);
+  document.getElementById("date").textContent = dateFmt.format(dt);
+  document.getElementById("n-epic").textContent = model.counts[0][day];
+  document.getElementById("n-ikon").textContent = model.counts[1][day];
+  slider.value = day;
+}
+
+function drawSizeKey() {
+  const k = document.getElementById("sizekey"), kc = k.getContext("2d");
+  const samples = [100, 300, 600], dpr = window.devicePixelRatio || 1;
+  const rs = samples.map(s => Math.max(2.2, Math.sqrt(s / maxSnow) * layout.rMax));
+  const w = rs.reduce((a, r) => a + r * 2 + 34, 0) + 70;
+  k.width = w * dpr; k.height = 34 * dpr; k.style.width = w + "px"; k.style.height = "34px";
+  kc.setTransform(dpr, 0, 0, dpr, 0, 0);
+  kc.font = "12px system-ui, -apple-system, Segoe UI, Roboto, sans-serif"; kc.fillStyle = COLORS.text2;
+  kc.textBaseline = "middle"; kc.fillText("Snowfall:", 0, 17);
+  let x = 62;
+  samples.forEach((s, i) => {
+    kc.beginPath(); kc.arc(x + rs[i], 17, rs[i], 0, Math.PI * 2);
+    kc.fillStyle = "#8a939d"; kc.fill();
+    kc.fillStyle = COLORS.text2; kc.fillText(`${s}"`, x + rs[i] * 2 + 4, 17);
+    x += rs[i] * 2 + 34;
+  });
+}
+
+// ---------- interaction ----------
+function hitDot(mx, my) {
+  let best = null, bestD = Infinity;
+  for (const d of layout.dots) {
+    const dist = Math.hypot(mx - d.cx, my - d.cy);
+    if (dist <= Math.max(d.rr + 3, 7) && dist < bestD) { best = d; bestD = dist; }   // hit target bigger than the mark
+  }
+  return best;
+}
+const shortDate = dt => dt ? new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(dt) : "–";
+
+function placeTip(e) {
+  const tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
+  tooltip.style.left = Math.min(innerWidth - tw - 8, Math.max(8, e.clientX + 14)) + "px";
+  tooltip.style.top = Math.max(8, Math.min(innerHeight - th - 8, e.clientY - th - 12)) + "px";
+}
+
+cv.addEventListener("mousemove", e => {
+  const rect = cv.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const { chart } = layout;
+  const d = hitDot(mx, my);
+  state.hoverId = d ? d.r.id : null; state.hoverDay = null;
+  cv.style.cursor = d ? "pointer" : "default";
+  if (d) {
+    const s = SEASONS[state.season], st = stateOf(d.r, Math.floor(state.day));
+    const status = { open: "Open today", closed: "Closed for the season", pending: "Not open yet", nodata: "No dates for this season" }[st];
+    tooltip.innerHTML = `<div class="tt-title">${d.r.resort}</div>
+      <div class="tt-muted">${d.r.pass} · ${d.r.state}, ${d.r.country}</div>
+      <div>${s.label}: ${shortDate(d.r[`open_${s.key}`])} – ${shortDate(d.r[`close_${s.key}`])}${d.r.len ? ` (<b>${d.r.len} days</b>)` : ""}</div>
+      <div>Avg snowfall: <b>${d.r.snowfall_in == null ? "n/a" : fmt(d.r.snowfall_in) + " in"}</b></div>
+      <div class="tt-muted">${status}</div>`;
+    tooltip.classList.add("show"); placeTip(e);
+  } else if (mx >= chart.x && mx <= chart.x + chart.w && my >= chart.y - 4 && my <= chart.y + chart.h) {
+    const i = Math.round(((mx - chart.x) / chart.w) * (model.nDays - 1));
+    state.hoverDay = i; cv.style.cursor = "pointer";
+    tooltip.innerHTML = `<div class="tt-title">${shortDate(new Date(model.start + i * DAY))}</div>
+      <div><span class="swatch epic"></span> Epic open: <b>${model.counts[0][i]}</b></div>
+      <div><span class="swatch ikon"></span> Ikon open: <b>${model.counts[1][i]}</b></div>
+      <div class="tt-muted">Click to jump here</div>`;
+    tooltip.classList.add("show"); placeTip(e);
+  } else tooltip.classList.remove("show");
+  if (!state.playing) draw();
+});
+cv.addEventListener("mouseleave", () => { state.hoverId = null; state.hoverDay = null; tooltip.classList.remove("show"); if (!state.playing) draw(); });
+cv.addEventListener("click", () => { if (state.hoverDay != null) { state.day = state.hoverDay; draw(); } });
+
+slider.addEventListener("input", () => { state.day = +slider.value; if (!state.playing) draw(); });
+
+let last = null, raf = null;
+function tick(now) {
+  if (!state.playing) return;
+  const dt = last == null ? 0 : (now - last) / 1000; last = now;
+  state.day += dt * +document.getElementById("speed").value;
+  if (state.day >= model.nDays - 1) { state.day = model.nDays - 1; setPlaying(false); }
+  draw();
+  raf = requestAnimationFrame(tick);
+}
+function setPlaying(on) {
+  state.playing = on;
+  playBtn.textContent = on ? "❚❚ Pause" : "▶ Play";
+  playBtn.setAttribute("aria-pressed", String(on));
+  if (on) { if (state.day >= model.nDays - 1) state.day = 0; last = null; raf = requestAnimationFrame(tick); }
+  else cancelAnimationFrame(raf);
+}
+playBtn.addEventListener("click", () => setPlaying(!state.playing));
+
+function peakDayIndex() {
+  let best = 0, bestV = -1;
+  for (let i = 0; i < model.nDays; i++) { const v = model.counts[0][i] + model.counts[1][i]; if (v > bestV) { bestV = v; best = i; } }
+  return best;
+}
+
+function rebuild(keepPlaying) {
+  const wasPlaying = state.playing && keepPlaying;
+  setPlaying(false);
+  model = buildModel();
+  slider.max = model.nDays - 1;
+  state.day = wasPlaying ? 0 : peakDayIndex();
+  document.getElementById("t-epic").textContent = model.totals[0];
+  document.getElementById("t-ikon").textContent = model.totals[1];
+  resize();
+  updateTable();
+  if (wasPlaying) setPlaying(true);
+}
+
+function updateTable() {
+  const rows = [];
+  for (const s of SEASONS.keys()) for (const h of HEMIS) {
+    const saved = { season: state.season, hemi: state.hemi };
+    state.season = s; state.hemi = h.key; const m = buildModel();
+    Object.assign(state, saved);
+    const peak = PASSES.map((p, pi) => Math.max(...m.counts[pi]));
+    const opened = PASSES.map((p, pi) => m.counts[pi].reduce((a, b) => a + b, 0));  // resort-days
+    rows.push(`<tr><td>${SEASONS[s].label} · ${h.key === "N" ? "Northern" : "Southern"}</td><td>${peak[0]} / ${m.totals[0]}</td><td>${peak[1]} / ${m.totals[1]}</td><td>${fmt(opened[0])}</td><td>${fmt(opened[1])}</td></tr>`);
+  }
+  document.getElementById("table").innerHTML =
+    `<thead><tr><th>Season</th><th>Epic peak open</th><th>Ikon peak open</th><th>Epic resort-days</th><th>Ikon resort-days</th></tr></thead><tbody>${rows.join("")}</tbody>`;
+}
+
+let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(resize, 120); });
+
+rebuild(false);
+// Autoplay once when scrolled into view (skipped for reduced-motion users)
+if (!reduceMotion && "IntersectionObserver" in window) {
+  const io = new IntersectionObserver(entries => {
+    if (entries[0].isIntersecting) { state.day = 0; setPlaying(true); io.disconnect(); }
+  }, { threshold: 0.5 });
+  io.observe(cv);
+}
+</script>
+</body>
+</html>
