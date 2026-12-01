@@ -47,6 +47,6 @@ export async function loadResorts(path = "../data/resorts.csv") {
   });
 }
 
-export const PASS_COLORS = { Epic: "#1f6fb2", Ikon: "#e8833a" };
+export const PASS_COLORS = { Epic: "#e8833a", Ikon: "#2b4f8a" };  // Epic orange, Ikon navy
 export const fmt = (v, digits = 0) =>
   v == null || Number.isNaN(v) ? "–" : v.toLocaleString("en-US", { maximumFractionDigits: digits, minimumFractionDigits: digits });

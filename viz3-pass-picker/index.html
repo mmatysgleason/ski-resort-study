@@ -121,7 +121,7 @@
 
 <script>
 (async function () {
-  const COLORS = { Epic: "#1f6fb2", Ikon: "#e8833a" };
+  const COLORS = { Epic: "#e8833a", Ikon: "#2b4f8a" };
   const PRESETS = [
     { label: "Powder hound", snow: 350, season: 0, vert: 0, region: "all" },
     { label: "Long season", snow: 0, season: 160, vert: 0, region: "all" },
@@ -260,7 +260,7 @@
       verdict = `${win} fits you better`;
       sub = `${n[win]} matching resort${n[win] === 1 ? "" : "s"} vs. ${n[lose]} on ${lose}.`;
     }
-    $("verdict").innerHTML = verdict.replace(/^(Epic|Ikon)/, m => `<span style="color:${m === "Ikon" ? "#b85e1c" : COLORS.Epic}">${m}</span>`);
+    $("verdict").innerHTML = verdict.replace(/^(Epic|Ikon)/, m => `<span style="color:${m === "Epic" ? "#b85e1c" : COLORS.Ikon}">${m}</span>`);
     $("verdict-sub").textContent = sub;
 
     // list
