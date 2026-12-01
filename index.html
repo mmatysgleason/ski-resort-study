@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ski Resort Study: Epic vs. Ikon</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  body { max-width: 860px; margin: 0 auto; padding: 28px 20px 40px; }
+  h1 { font-size: 1.7rem; }
+  .lede { font-size: 1rem; line-height: 1.55; color: var(--text-primary); margin: 8px 0 22px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+  .card { border: 1px solid var(--grid); border-radius: 12px; padding: 16px; text-decoration: none; color: inherit; display: block; }
+  .card:hover { border-color: var(--text-secondary); }
+  .card .tag { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-secondary); }
+  .card h2 { font-size: 1.05rem; margin: 4px 0 6px; }
+  .card p { font-size: 0.86rem; line-height: 1.45; color: var(--text-secondary); margin: 0; }
+  .more { margin-top: 26px; font-size: 0.9rem; line-height: 1.6; }
+  .more a { color: var(--epic); }
+</style>
+</head>
+<body>
+  <h1>Ski Resort Study: Epic vs. Ikon</h1>
+  <p class="lede">Which ski pass actually gives you more mountain? This project compares all 114 resorts on the 2024-25
+    Epic and Ikon passes on snowfall, season length, terrain and three seasons of opening and closing dates.
+    The data was cleaned and analysed in Excel, then turned into three interactive visualizations.</p>
+
+  <div class="cards">
+    <a class="card" href="viz1-bars/">
+      <div class="tag">Viz 1 · SVG</div>
+      <h2>Epic vs. Ikon at a Glance</h2>
+      <p>Switch between six measures and watch hand-built SVG bars animate, overall and by region.</p>
+    </a>
+    <a class="card" href="viz2-calendar/">
+      <div class="tag">Viz 2 · Canvas</div>
+      <h2>The Ski Season, Day by Day</h2>
+      <p>Play a whole season: resorts light up on opening day, sized by snowfall, with a live count of who's open.</p>
+    </a>
+    <a class="card" href="viz3-pass-picker/">
+      <div class="tag">Viz 3 · D3.js</div>
+      <h2>Which Pass Is for Me?</h2>
+      <p>Set your minimum snowfall, season and vertical, and see which pass has more resorts that fit.</p>
+    </a>
+  </div>
+
+  <div class="more">
+    <p><b>Excel analysis:</b> <a href="excel/Ski_Resort_Study.xlsx">download the workbook</a> (Excel Tables, six PivotTables,
+      a z-score outlier heat map and a data-quality log).</p>
+    <p><b>Code:</b> <a href="https://github.com/mmatysgleason/ski-resort-study">github.com/mmatysgleason/ski-resort-study</a></p>
+    <p class="note">Data: RummageLabs, “Epic and Ikon Ski Resorts 2024-2025”, Hugging Face, CC-BY-4.0.</p>
+  </div>
+</body>
+</html>

@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which Pass Is for Me? (D3.js)</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/vendor/d3.v7.min.js"></script>
+<style>
+  .sliders { display: grid; grid-template-columns: repeat(3, minmax(150px, 1fr)); gap: 10px 22px; margin-bottom: 10px; }
+  .slider .top { display: flex; justify-content: space-between; font-size: 0.8rem; }
+  .slider .top b { font-variant-numeric: tabular-nums; }
+  .slider input { width: 100%; accent-color: var(--text-primary); margin: 4px 0 0; }
+  .row2 { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; margin-bottom: 12px; }
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .presets button { font-size: 0.78rem; padding: 5px 9px; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 10px; margin-bottom: 10px; }
+  .tile { border: 1px solid var(--grid); border-radius: 10px; padding: 8px 12px; background: var(--surface-1); }
+  .tile .k { font-size: 0.78rem; color: var(--text-secondary); display: flex; align-items: center; gap: 6px; }
+  .tile .v { font-size: 1.7rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .tile .v small { font-size: 0.8rem; font-weight: 500; color: var(--text-secondary); }
+  .meter { height: 6px; background: var(--grid); border-radius: 3px; margin-top: 6px; overflow: hidden; }
+  .meter span { display: block; height: 100%; border-radius: 3px; transition: width 0.4s; }
+  .verdict { display: flex; flex-direction: column; justify-content: center; }
+  .verdict .big { font-size: 1.05rem; font-weight: 700; line-height: 1.3; }
+  .verdict .sub { font-size: 0.8rem; color: var(--text-secondary); margin-top: 2px; }
+  .main { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 14px; }
+  #scatter svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .axis text { font-size: 11px; fill: var(--text-secondary); }
+  .axis path, .axis line { stroke: var(--axis); }
+  .grid line { stroke: var(--grid); }
+  .grid path { display: none; }
+  .axis-title { font-size: 11.5px; fill: var(--text-primary); font-weight: 600; }
+  .zone { fill: #1b1f24; fill-opacity: 0.045; }
+  .threshold { stroke: var(--text-primary); stroke-width: 1; stroke-dasharray: 4 3; }
+  .dot { stroke: #fff; stroke-width: 1.5; cursor: pointer; }
+  .dot.out { fill: var(--muted-dot); }
+  .dot.hl { stroke: var(--focus); stroke-width: 2.5; }
+  .listbox { border: 1px solid var(--grid); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+  .listbox h2 { font-size: 0.85rem; margin: 0; padding: 8px 10px; border-bottom: 1px solid var(--grid); background: var(--surface-2); }
+  .list { overflow-y: auto; max-height: 330px; }
+  .list table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+  .list th { position: sticky; top: 0; background: var(--surface-1); text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--grid); font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .list th:first-child, .list td:first-child { text-align: left; }
+  .list td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+  .list tr:hover td, .list tr.hl td { background: var(--surface-2); }
+  .list .pass-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .empty { padding: 16px 10px; color: var(--text-secondary); font-size: 0.82rem; }
+  @media (max-width: 640px) {
+    .sliders { grid-template-columns: 1fr; }
+    .tiles { grid-template-columns: 1fr 1fr; }
+    .tiles .verdict { grid-column: 1 / -1; }
+    .main { grid-template-columns: 1fr; }
+    .list { max-height: 260px; }
+  }
+</style>
+</head>
+<body>
+  <h1>Which Pass Is for Me?</h1>
+  <p class="subtitle">Set what matters to you. Resorts that meet every requirement light up in their pass colour; the rest turn grey.</p>
+
+  <div class="sliders">
+    <div class="slider">
+      <div class="top"><label for="s-snow">Min. snowfall</label><b id="v-snow"></b></div>
+      <input type="range" id="s-snow" min="0" max="700" step="25" value="0">
+    </div>
+    <div class="slider">
+      <div class="top"><label for="s-season">Min. season length</label><b id="v-season"></b></div>
+      <input type="range" id="s-season" min="0" max="230" step="5" value="0">
+    </div>
+    <div class="slider">
+      <div class="top"><label for="s-vert">Min. vertical drop</label><b id="v-vert"></b></div>
+      <input type="range" id="s-vert" min="0" max="7500" step="250" value="0">
+    </div>
+  </div>
+  <div class="row2">
+    <div class="control">
+      <label for="region">Where</label>
+      <select id="region">
+        <option value="all">Anywhere</option>
+        <option value="North America">North America</option>
+        <option value="Colorado">Colorado only</option>
+        <option value="Europe">Europe</option>
+        <option value="Asia">Japan</option>
+        <option value="Oceania">Australia &amp; NZ</option>
+      </select>
+    </div>
+    <div class="control">
+      <span class="label">Quick picks</span>
+      <div class="presets" id="presets"></div>
+    </div>
+  </div>
+
+  <div class="tiles" aria-live="polite">
+    <div class="tile">
+      <div class="k"><span class="swatch epic"></span>Epic matches</div>
+      <div class="v" id="t-epic">0</div>
+      <div class="meter"><span id="m-epic" style="background:var(--epic)"></span></div>
+    </div>
+    <div class="tile">
+      <div class="k"><span class="swatch ikon"></span>Ikon matches</div>
+      <div class="v" id="t-ikon">0</div>
+      <div class="meter"><span id="m-ikon" style="background:var(--ikon)"></span></div>
+    </div>
+    <div class="tile verdict"><div class="big" id="verdict"></div><div class="sub" id="verdict-sub"></div></div>
+  </div>
+
+  <div class="main">
+    <div id="scatter"></div>
+    <div class="listbox">
+      <h2 id="list-title">Matching resorts</h2>
+      <div class="list" id="list"></div>
+    </div>
+  </div>
+
+  <p class="note">Chart: each dot is a resort, placed by average snowfall (across) and average season length (up); dot size shows vertical drop.
+    The shaded corner is the area that meets your snowfall and season minimums. Resorts missing snowfall or season data are left out.
+    Data: RummageLabs, Hugging Face (CC-BY-4.0), cleaned in Excel. Built with D3.js v7.</p>
+
+  <div class="tooltip" id="tooltip" role="status"></div>
+
+<script>
+(async function () {
+  const COLORS = { Epic: "#1f6fb2", Ikon: "#e8833a" };
+  const PRESETS = [
+    { label: "Powder hound", snow: 350, season: 0, vert: 0, region: "all" },
+    { label: "Long season", snow: 0, season: 160, vert: 0, region: "all" },
+    { label: "Big mountain", snow: 0, season: 0, vert: 3000, region: "all" },
+    { label: "Colorado local", snow: 250, season: 140, vert: 2500, region: "Colorado" },
+    { label: "Reset", snow: 0, season: 0, vert: 0, region: "all" },
+  ];
+
+  const raw = await d3.csv("../data/resorts.csv", d3.autoType);
+  const data = raw.filter(d => d.snowfall_in != null && d.avg_season_days != null);
+  const totals = d3.rollup(raw, v => v.length, d => d.pass);
+
+  const $ = id => document.getElementById(id);
+  const inputs = { snow: $("s-snow"), season: $("s-season"), vert: $("s-vert"), region: $("region") };
+  const tooltip = $("tooltip");
+  let sortKey = "snowfall_in", hoverId = null;
+
+  d3.select("#presets").selectAll("button").data(PRESETS).join("button")
+    .attr("type", "button").text(d => d.label)
+    .on("click", (e, p) => {
+      inputs.snow.value = p.snow; inputs.season.value = p.season; inputs.vert.value = p.vert; inputs.region.value = p.region;
+      update(true);
+    });
+
+  const inRegion = (d, reg) => reg === "all" || d.region === reg || d.state === reg;
+  function criteria() {
+    return { snow: +inputs.snow.value, season: +inputs.season.value, vert: +inputs.vert.value, region: inputs.region.value };
+  }
+  const matches = (d, c) => d.snowfall_in >= c.snow && d.avg_season_days >= c.season &&
+    (d.vertical_ft ?? 0) >= c.vert && inRegion(d, c.region);
+
+  // ---------- scatter ----------
+  const root = d3.select("#scatter");
+  let svg, g, x, y, r, dims;
+
+  function setup() {
+    const W = Math.max(300, root.node().clientWidth);
+    const H = Math.round(Math.min(380, Math.max(280, W * 0.72)));
+    const m = { top: 12, right: 14, bottom: 40, left: 46 };
+    dims = { W, H, m, iw: W - m.left - m.right, ih: H - m.top - m.bottom };
+    root.selectAll("*").remove();
+    svg = root.append("svg").attr("viewBox", `0 0 ${W} ${H}`)
+      .attr("role", "img").attr("aria-label", "Scatter plot of resorts by snowfall and season length");
+    g = svg.append("g").attr("transform", `translate(${m.left},${m.top})`);
+    x = d3.scaleLinear().domain([0, d3.max(data, d => d.snowfall_in)]).nice().range([0, dims.iw]);
+    y = d3.scaleLinear().domain([d3.min(data, d => d.avg_season_days) - 10, d3.max(data, d => d.avg_season_days) + 5]).nice().range([dims.ih, 0]);
+    r = d3.scaleSqrt().domain([0, d3.max(data, d => d.vertical_ft)]).range([2.5, W < 420 ? 9 : 12]);
+
+    g.append("g").attr("class", "grid").attr("transform", `translate(0,${dims.ih})`)
+      .call(d3.axisBottom(x).ticks(6).tickSize(-dims.ih).tickFormat(""));
+    g.append("g").attr("class", "grid").call(d3.axisLeft(y).ticks(6).tickSize(-dims.iw).tickFormat(""));
+    g.append("rect").attr("class", "zone");
+    g.append("g").attr("class", "axis").attr("transform", `translate(0,${dims.ih})`).call(d3.axisBottom(x).ticks(6));
+    g.append("g").attr("class", "axis").call(d3.axisLeft(y).ticks(6));
+    g.append("text").attr("class", "axis-title").attr("x", dims.iw).attr("y", dims.ih + 34).attr("text-anchor", "end")
+      .text("Average snowfall (in) →");
+    g.append("text").attr("class", "axis-title").attr("x", -m.left + 2).attr("y", -2)
+      .text("↑ Avg season (days)");
+    g.append("line").attr("class", "threshold tx");
+    g.append("line").attr("class", "threshold ty");
+    g.append("g").attr("class", "dots");
+  }
+
+  function showTip(event, d) {
+    const c = criteria();
+    const why = [];
+    if (d.snowfall_in < c.snow) why.push("snowfall");
+    if (d.avg_season_days < c.season) why.push("season length");
+    if ((d.vertical_ft ?? 0) < c.vert) why.push("vertical");
+    if (!inRegion(d, c.region)) why.push("location");
+    tooltip.innerHTML = `<div class="tt-title">${d.resort}</div>
+      <div class="tt-muted">${d.pass} · ${d.state}, ${d.country}</div>
+      <div>Snowfall <b>${d3.format(",")(d.snowfall_in)} in</b> · Season <b>${d3.format(".0f")(d.avg_season_days)} days</b></div>
+      <div>Vertical <b>${d.vertical_ft == null ? "n/a" : d3.format(",")(d.vertical_ft) + " ft"}</b></div>
+      <div class="tt-muted">${why.length ? "Misses on: " + why.join(", ") : "✓ Meets all your picks"}</div>`;
+    tooltip.classList.add("show");
+    const tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
+    const px = event.clientX ?? event.target.getBoundingClientRect().left;
+    const py = event.clientY ?? event.target.getBoundingClientRect().top;
+    tooltip.style.left = Math.min(innerWidth - tw - 8, Math.max(8, px + 14)) + "px";
+    tooltip.style.top = Math.max(8, Math.min(innerHeight - th - 8, py - th - 12)) + "px";
+  }
+  function highlight(id) {
+    hoverId = id;
+    g.selectAll(".dot").classed("hl", d => d.id === id);
+    if (id) g.selectAll(".dot").filter(d => d.id === id).raise();
+    d3.selectAll(".list tr").classed("hl", d => d && d.id === id);
+  }
+
+  function update(animate) {
+    const c = criteria();
+    $("v-snow").textContent = c.snow ? `${c.snow}+ in` : "Any";
+    $("v-season").textContent = c.season ? `${c.season}+ days` : "Any";
+    $("v-vert").textContent = c.vert ? `${d3.format(",")(c.vert)}+ ft` : "Any";
+    const t = animate ? d3.transition().duration(450).ease(d3.easeCubicOut) : d3.transition().duration(0);
+
+    // qualifying zone + threshold lines
+    const zx = x(Math.max(c.snow, x.domain()[0])), zy = y(Math.max(c.season, y.domain()[0]));
+    g.select(".zone").transition(t).attr("x", zx).attr("y", 0).attr("width", dims.iw - zx).attr("height", zy);
+    g.select(".tx").transition(t).attr("x1", zx).attr("x2", zx).attr("y1", 0).attr("y2", dims.ih).attr("opacity", c.snow ? 1 : 0);
+    g.select(".ty").transition(t).attr("x1", 0).attr("x2", dims.iw).attr("y1", zy).attr("y2", zy).attr("opacity", c.season > y.domain()[0] ? 1 : 0);
+
+    // dots: non-matching first so matching sit on top
+    const sorted = [...data].sort((a, b) => matches(a, c) - matches(b, c) || (b.vertical_ft ?? 0) - (a.vertical_ft ?? 0));
+    g.select(".dots").selectAll("circle").data(sorted, d => d.id)
+      .join(enter => enter.append("circle").attr("class", "dot").attr("tabindex", 0)
+              .attr("cx", d => x(d.snowfall_in)).attr("cy", d => y(d.avg_season_days)).attr("r", 0)
+              .on("mousemove", (e, d) => { showTip(e, d); highlight(d.id); })
+              .on("mouseleave", () => { tooltip.classList.remove("show"); highlight(null); })
+              .on("focus", (e, d) => { showTip(e, d); highlight(d.id); })
+              .on("blur", () => { tooltip.classList.remove("show"); highlight(null); }))
+      .order()
+      .attr("aria-label", d => `${d.resort}, ${d.pass}: ${d.snowfall_in} inches, ${Math.round(d.avg_season_days)} days`)
+      .classed("out", d => !matches(d, c))
+      .transition(t)
+      .attr("r", d => r(d.vertical_ft ?? 0))
+      .attr("fill", d => matches(d, c) ? COLORS[d.pass] : "#d3d8de");
+
+    // tiles
+    const hit = data.filter(d => matches(d, c));
+    const n = { Epic: hit.filter(d => d.pass === "Epic").length, Ikon: hit.filter(d => d.pass === "Ikon").length };
+    const pool = { Epic: data.filter(d => d.pass === "Epic" && inRegion(d, c.region)).length,
+                   Ikon: data.filter(d => d.pass === "Ikon" && inRegion(d, c.region)).length };
+    ["Epic", "Ikon"].forEach(p => {
+      const k = p.toLowerCase();
+      $(`t-${k}`).innerHTML = `${n[p]} <small>of ${pool[p]}${c.region === "all" ? "" : " here"}</small>`;
+      $(`m-${k}`).style.width = (pool[p] ? (n[p] / pool[p]) * 100 : 0) + "%";
+    });
+    let verdict, sub;
+    const untouched = !c.snow && !c.season && !c.vert && c.region === "all";
+    if (untouched) { verdict = "Move a slider to start"; sub = `With no requirements, every resort counts: ${n.Epic} Epic and ${n.Ikon} Ikon. Try a quick pick.`; }
+    else if (n.Epic === 0 && n.Ikon === 0) { verdict = "No resorts match yet"; sub = "Try lowering a slider or widening the location."; }
+    else if (n.Epic === n.Ikon) { verdict = "It's a tie"; sub = `Both passes have ${n.Epic} matching resort${n.Epic === 1 ? "" : "s"}. Pick by price or by which resorts you'd actually visit.`; }
+    else {
+      const win = n.Ikon > n.Epic ? "Ikon" : "Epic", lose = win === "Ikon" ? "Epic" : "Ikon";
+      verdict = `${win} fits you better`;
+      sub = `${n[win]} matching resort${n[win] === 1 ? "" : "s"} vs. ${n[lose]} on ${lose}.`;
+    }
+    $("verdict").innerHTML = verdict.replace(/^(Epic|Ikon)/, m => `<span style="color:${m === "Ikon" ? "#b85e1c" : COLORS.Epic}">${m}</span>`);
+    $("verdict-sub").textContent = sub;
+
+    // list
+    $("list-title").textContent = `Matching resorts (${hit.length})`;
+    const cols = [
+      { k: "resort", label: "Resort" }, { k: "snowfall_in", label: "Snow", f: d3.format(",") },
+      { k: "avg_season_days", label: "Days", f: d3.format(".0f") }, { k: "vertical_ft", label: "Vert", f: d3.format(",") },
+    ];
+    const list = d3.select("#list");
+    if (!hit.length) { list.html(`<div class="empty">Nothing matches every requirement. Loosen a slider to see options.</div>`); return; }
+    const rows = [...hit].sort((a, b) => sortKey === "resort" ? d3.ascending(a.resort, b.resort) : d3.descending(a[sortKey], b[sortKey]));
+    list.html("");
+    const table = list.append("table");
+    table.append("thead").append("tr").selectAll("th").data(cols).join("th")
+      .text(d => d.label + (d.k === sortKey ? (d.k === "resort" ? " ↑" : " ↓") : ""))
+      .attr("scope", "col").attr("aria-sort", d => d.k === sortKey ? (d.k === "resort" ? "ascending" : "descending") : null)
+      .on("click", (e, d) => { sortKey = d.k; update(false); });
+    table.append("tbody").selectAll("tr").data(rows, d => d.id).join("tr")
+      .on("mouseenter", (e, d) => highlight(d.id)).on("mouseleave", () => highlight(null))
+      .selectAll("td").data(d => cols.map(cl => ({ cl, d }))).join("td")
+      .html(({ cl, d }) => cl.k === "resort"
+        ? `<span class="pass-dot" style="background:${COLORS[d.pass]}" title="${d.pass}"></span>${d.resort.replace(/ Ski (Resort|Area)$| Mountain Resort$| Resort$/, "")}`
+        : (d[cl.k] == null ? "–" : cl.f(d[cl.k])));
+  }
+
+  Object.values(inputs).forEach(el => el.addEventListener("input", () => update(true)));
+  let rt;
+  addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { setup(); update(false); }, 150); });
+  setup();
+  update(false);
+})();
+</script>
+</body>
+</html>
