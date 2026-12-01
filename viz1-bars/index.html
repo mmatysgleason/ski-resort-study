@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Epic vs. Ikon at a Glance (SVG)</title>
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  #chart { width: 100%; }
+  #chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .axis-label { font-size: 11px; fill: var(--text-secondary); }
+  .group-label { font-size: 12px;
+  }
+  @media (max-width: 560px) { .group-label { font-size: 10.5px; } .value-label { font-size: 10.5px; } }
+  .group-label { fill: var(--text-primary); font-weight: 600; }
+  .group-n { font-size: 10.5px; fill: var(--text-secondary); }
+  .value-label { font-size: 12px; fill: var(--text-primary); font-weight: 700; }
+  .empty-label { font-size: 10.5px; fill: var(--text-secondary); font-style: italic; }
+  .gridline { stroke: var(--grid); stroke-width: 1; }
+  .baseline { stroke: var(--axis); stroke-width: 1; }
+  .bar { transition: opacity 0.15s; }
+  .bar.dim { opacity: 0.35; }
+  .hit { fill: transparent; cursor: pointer; }
+  .hit:focus { outline: none; }
+  .hit:focus-visible + .focus-ring, .focus-ring.on { stroke: var(--focus); }
+  .focus-ring { fill: none; stroke: transparent; stroke-width: 1.5; pointer-events: none; }
+  .headline { font-size: 0.95rem; margin: 2px 0 10px; min-height: 1.4em; }
+  .headline strong.epic { color: var(--epic); }
+  .headline strong.ikon { color: #b85e1c; }
+</style>
+</head>
+<body>
+  <h1>Epic vs. Ikon at a Glance</h1>
+  <p class="subtitle">Average resort on each pass, overall and by region. Pick a measure; hover or tab to a bar for details.</p>
+
+  <div class="controls">
+    <div class="control">
+      <label for="metric">Measure</label>
+      <select id="metric"></select>
+    </div>
+    <div class="legend" aria-hidden="true">
+      <span class="key"><span class="swatch epic"></span>Epic</span>
+      <span class="key"><span class="swatch ikon"></span>Ikon</span>
+    </div>
+  </div>
+
+  <p class="headline" id="headline" aria-live="polite"></p>
+  <div id="chart"></div>
+  <p class="note">Data: 114 resorts on the 2024-25 Epic and Ikon passes (RummageLabs, Hugging Face, CC-BY-4.0), cleaned in Excel. “n = 53 / 59” under each group means Epic / Ikon resorts with data.
+    Regions with only one or two resorts on a pass (e.g. South America) are averages of very few resorts. Built with hand-written SVG; no charting library.</p>
+
+  <details class="table-view">
+    <summary>Show the numbers as a table</summary>
+    <table id="table"></table>
+  </details>
+
+  <div class="tooltip" id="tooltip" role="status"></div>
+
+<script type="module">
+import { loadResorts, PASS_COLORS, fmt } from "../assets/data.js";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const METRICS = [
+  { key: "snowfall_in",     label: "Average annual snowfall", unit: "in",   short: "snowfall",      digits: 0 },
+  { key: "avg_season_days", label: "Average season length",   unit: "days", short: "season length", digits: 0 },
+  { key: "vertical_ft",     label: "Average vertical drop",   unit: "ft",   short: "vertical drop", digits: 0 },
+  { key: "top_ft",          label: "Average summit elevation",unit: "ft",   short: "summit elevation", digits: 0 },
+  { key: "trails",          label: "Average number of trails",unit: "trails", short: "trail count", digits: 0 },
+  { key: "snow_days",       label: "Average snowfall days",   unit: "days", short: "snowfall days", digits: 0 },
+];
+const GROUPS = ["All resorts", "North America", "Europe", "Asia", "Oceania", "South America"];
+const PASSES = ["Epic", "Ikon"];
+
+const sel = document.getElementById("metric");
+METRICS.forEach((m, i) => sel.add(new Option(m.label, i)));
+
+const data = await loadResorts();
+const chartEl = document.getElementById("chart");
+const tooltip = document.getElementById("tooltip");
+
+// ---- summarise: one cell per (region group, pass) ----
+function summarise(metric) {
+  return GROUPS.map(g => ({
+    group: g,
+    cells: PASSES.map(p => {
+      const rows = data.filter(r => r.pass === p && (g === "All resorts" || r.region === g) && r[metric.key] != null);
+      const vals = rows.map(r => r[metric.key]).sort((a, b) => a - b);
+      const n = vals.length;
+      const mean = n ? vals.reduce((a, b) => a + b, 0) / n : null;
+      const median = n ? (n % 2 ? vals[(n - 1) / 2] : (vals[n / 2 - 1] + vals[n / 2]) / 2) : null;
+      const maxRow = rows.reduce((a, b) => (a && a[metric.key] >= b[metric.key] ? a : b), null);
+      return { pass: p, group: g, n, mean, median, maxRow };
+    }),
+  }));
+}
+
+// pick a "nice" tick step (1, 2, 2.5, 5 x 10^n) so ~5 ticks cover the data tightly
+function niceScale(v, ticks = 5) {
+  const raw = v / ticks, exp = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / exp;
+  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * exp;
+  return { step, max: Math.ceil(v / step) * step };
+}
+
+// rounded top corners (4px), square at the baseline
+function barPath(x, y, w, h) {
+  if (h <= 0) return `M${x},${y}h${w}v0h${-w}Z`;
+  const r = Math.min(4, w / 2, h);
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+
+function el(name, attrs = {}, parent) {
+  const e = document.createElementNS(SVG_NS, name);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+// ---- state kept between renders so bars can animate from old to new values ----
+let current = METRICS.map(() => null);
+let shownHeights = null;   // last drawn bar heights (px) by "group|pass"
+let animFrame = null;
+
+function render(animate = true) {
+  const metric = METRICS[+sel.value];
+  const summary = summarise(metric);
+  const W = Math.max(320, chartEl.clientWidth);
+  const narrow = W < 560;
+  const H = narrow ? 330 : 360;
+  const m = { top: 26, right: 4, bottom: narrow ? 30 : 46, left: narrow ? 40 : 52 };
+  const iw = W - m.left - m.right, ih = H - m.top - m.bottom;
+
+  const maxVal = Math.max(...summary.flatMap(g => g.cells.map(c => c.mean ?? 0)));
+  const { step: yStep, max: yMax } = niceScale(maxVal * 1.06);
+  const y = v => ih - (v / yMax) * ih;
+
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": `${metric.label} by pass and region` });
+  const g = el("g", { transform: `translate(${m.left},${m.top})` }, svg);
+
+  // recessive grid + y ticks
+  for (let v = 0; v <= yMax + 1e-9; v += yStep) {
+    const yy = y(v);
+    if (v > 0) el("line", { class: "gridline", x1: 0, x2: iw, y1: yy, y2: yy }, g);
+    const t = el("text", { class: "axis-label", x: -8, y: yy + 4, "text-anchor": "end" }, g);
+    t.textContent = fmt(v);
+  }
+  const unitLbl = el("text", { class: "axis-label", x: -m.left + 2, y: -12 }, g);
+  unitLbl.textContent = metric.unit;
+
+  // group geometry
+  const gw = iw / GROUPS.length;
+  const barW = Math.min(46, gw * 0.3);
+  const gap = 2; // surface gap between adjacent bars
+  const bars = [];
+
+  summary.forEach((grp, gi) => {
+    const cx = gi * gw + gw / 2;
+    // group label (wrap two words on narrow screens)
+    const SHORT = { "All resorts": "All", "North America": "N. Amer.", "South America": "S. Amer.", "Oceania": "Oceania" };
+    const gl = el("text", { class: "group-label", x: cx, y: ih + 18, "text-anchor": "middle" }, g);
+    gl.textContent = narrow ? (SHORT[grp.group] ?? grp.group) : grp.group;
+    if (!narrow) {
+      const nText = el("text", { class: "group-n", x: cx, y: ih + 33, "text-anchor": "middle" }, g);
+      nText.textContent = `n = ${grp.cells[0].n} / ${grp.cells[1].n}`;
+    }
+
+    grp.cells.forEach((c, pi) => {
+      const x = cx + (pi === 0 ? -barW - gap / 2 : gap / 2);
+      const id = `${grp.group}|${c.pass}`;
+      const target = c.mean == null ? 0 : ih - y(c.mean);
+      const from = shownHeights?.[id] ?? 0;
+      const path = el("path", { class: "bar", fill: PASS_COLORS[c.pass], d: barPath(x, ih - from, barW, from) }, g);
+      let label = null;
+      if (c.mean == null) {
+        const t = el("text", { class: "empty-label", x: x + barW / 2, y: ih - 6, "text-anchor": "middle" }, g);
+        t.textContent = "none";
+      } else if (gi === 0) {
+        // direct labels only on the "All resorts" pair (selective labelling)
+        label = el("text", { class: "value-label", x: x + barW / 2, y: ih - from - 6, "text-anchor": "middle" }, g);
+        label.textContent = fmt(c.mean, metric.digits);
+      }
+      // hit target: whole column, taller than the mark, keyboard focusable
+      const ring = el("rect", { class: "focus-ring", x: x - 2, y: Math.min(ih - target, ih - 2) - 2, width: barW + 4, height: Math.max(target, 2) + 4, rx: 4 });
+      const hit = el("rect", { class: "hit", x: x - gap / 2, y: 0, width: barW + gap, height: ih, tabindex: 0,
+        "aria-label": `${c.pass}, ${grp.group}: ${c.mean == null ? "no resorts" : fmt(c.mean, metric.digits) + " " + metric.unit}, ${c.n} resorts` }, g);
+      g.appendChild(ring);
+      bars.push({ id, path, label, x, from, target, cell: c, hit, ring });
+    });
+  });
+  el("line", { class: "baseline", x1: 0, x2: iw, y1: ih, y2: ih }, g);
+
+  chartEl.replaceChildren(svg);
+
+  // ---- tooltip + highlight ----
+  function show(b, evt) {
+    bars.forEach(o => o.path.classList.toggle("dim", o !== b));
+    b.ring.classList.add("on");
+    const c = b.cell;
+    tooltip.innerHTML = c.n === 0
+      ? `<div class="tt-title">${c.pass} · ${c.group}</div><div class="tt-muted">No ${c.pass} resorts in this region</div>`
+      : `<div class="tt-title">${c.pass} · ${c.group}</div>
+         <div>${metric.label}: <b>${fmt(c.mean, metric.digits)} ${metric.unit}</b></div>
+         <div class="tt-muted">Median ${fmt(c.median, 0)} · ${c.n} resort${c.n === 1 ? "" : "s"}</div>
+         <div class="tt-muted">Highest: ${c.maxRow.resort} (${fmt(c.maxRow[metric.key])})</div>`;
+    tooltip.classList.add("show");
+    let px, py;
+    if (evt && evt.clientX != null) { px = evt.clientX; py = evt.clientY; }
+    else { const r = b.hit.getBoundingClientRect(); px = r.left + r.width / 2; py = r.top + r.height / 2; }
+    const tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
+    tooltip.style.left = Math.min(window.innerWidth - tw - 8, Math.max(8, px + 14)) + "px";
+    tooltip.style.top = Math.max(8, Math.min(window.innerHeight - th - 8, py - th - 10)) + "px";
+  }
+  function hide() {
+    bars.forEach(o => { o.path.classList.remove("dim"); o.ring.classList.remove("on"); });
+    tooltip.classList.remove("show");
+  }
+  bars.forEach(b => {
+    b.hit.addEventListener("mousemove", e => show(b, e));
+    b.hit.addEventListener("mouseleave", hide);
+    b.hit.addEventListener("focus", () => show(b));
+    b.hit.addEventListener("blur", hide);
+  });
+
+  // ---- animate bar heights (ease-out) ----
+  cancelAnimationFrame(animFrame);
+  const dur = animate ? 650 : 0, t0 = performance.now();
+  const step = now => {
+    const t = dur ? Math.min(1, (now - t0) / dur) : 1;
+    const e = 1 - Math.pow(1 - t, 3);
+    bars.forEach(b => {
+      const h = b.from + (b.target - b.from) * e;
+      b.path.setAttribute("d", barPath(b.x, ih - h, barW, h));
+      if (b.label) b.label.setAttribute("y", ih - h - 6);
+    });
+    if (t < 1) animFrame = requestAnimationFrame(step);
+  };
+  animFrame = requestAnimationFrame(step);
+  shownHeights = Object.fromEntries(bars.map(b => [b.id, b.target]));
+
+  // ---- headline + table ----
+  const [epic, ikon] = summary[0].cells;
+  const diff = ikon.mean - epic.mean, pct = (diff / epic.mean) * 100;
+  const leader = diff >= 0 ? "Ikon" : "Epic";
+  document.getElementById("headline").innerHTML =
+    `Across all resorts, <strong class="${leader.toLowerCase()}">${leader}</strong> leads on ${metric.short} by ` +
+    `<b>${fmt(Math.abs(diff), 0)} ${metric.unit}</b> (${fmt(Math.abs(pct), 0)}% ${diff >= 0 ? "more" : "less"} for Ikon).`;
+  const rows = summary.map(gp => `<tr><td>${gp.group}</td>${gp.cells.map(c =>
+    `<td>${fmt(c.mean, metric.digits)}</td><td>${c.n}</td>`).join("")}</tr>`).join("");
+  document.getElementById("table").innerHTML =
+    `<thead><tr><th>Region</th><th>Epic avg (${metric.unit})</th><th>Epic n</th><th>Ikon avg (${metric.unit})</th><th>Ikon n</th></tr></thead><tbody>${rows}</tbody>`;
+}
+
+sel.addEventListener("change", () => render(true));
+let resizeTimer;
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => render(false), 120); });
+render(true);
+</script>
+</body>
+</html>
